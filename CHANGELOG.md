@@ -4,6 +4,19 @@ All notable changes to the "magic-scheme" extension will be documented in this f
 
 ## [Unreleased]
 
+## [0.0.18] - 2026-10-29
+
+### Changed
+- `.vscode/magic-scheme.json` keys are now scheme-langserver's own long option names (kebab-case, without `--`), e.g. `"log-path"`, `"multi-thread"`, `"auto-expand"`. Magic Scheme converts each entry to `--key value` generically, so new scheme-langserver options work without a Magic Scheme update.
+- Booleans are accepted as option values (`true`/`false` become `enable`/`disable`, matching the server's boolean options); array values repeat the flag.
+- Legacy camelCase keys (`topEnvironment`, `multiThread`, `typeInference`, `logPath`, `cachePath`, `fileFilter`, `packageManager`) are still accepted and converted automatically — existing config files keep working.
+- The auto-created project config now only sets `log-path`; `cache-path` is no longer enabled by default (opt in via `"cache-path": ".vscode/scheme-langserver-cache"`).
+- Config wizard shows scheme-langserver's own defaults and includes the `auto-expand` option.
+
+### Added
+- New `args` field in `.vscode/magic-scheme.json`: extra command-line arguments appended verbatim to the scheme-langserver invocation, e.g. `["-a", "enable"]`.
+- Unknown-option validation: on language-server start, every key in `.vscode/magic-scheme.json` is checked against the installed `scheme-langserver`'s own `--help` output. Unrecognized keys produce a warning with an **Open Config** button (no option list is hard-coded in Magic Scheme).
+
 ## [0.0.17] - 2026-10-12
 
 ### Fixed

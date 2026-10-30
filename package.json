@@ -2,7 +2,7 @@
   "name": "magic-scheme",
   "displayName": "Magic Scheme",
   "description": "Scheme language server plugin.",
-  "version": "0.0.17",
+  "version": "0.0.18",
   "files": [
     "dist",
     "images",
