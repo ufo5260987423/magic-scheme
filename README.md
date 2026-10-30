@@ -36,7 +36,7 @@ Magic Scheme **does**
 - Support Scheme project with through [AKKU](https://akkuscm.org/), which make you possible to load project depdendencies in REPL or directly run scheme script in terminal.
 - Support highlighting of nearly all of the r6rs standard functions and Chez Scheme functions.
 - Status bar indicator shows LSP initialization state.
-- `serverPath` and `logPath` support relative paths and `~` expansion.
+- `serverPath` and `log-path` support relative paths and `~` expansion.
 - Auto-downloads `scheme-langserver` on first activation for Linux x64.
 - The flag used when running scripts, e.g. `--script`, can be customized in settings via `magicScheme.scheme.scriptFlag`.
 
@@ -166,7 +166,7 @@ The check runs at most once every 24 hours and uses GitHub's release redirect (n
 
 ### Project Configuration
 
-Magic Scheme uses `.vscode/magic-scheme.json` as the **sole configuration source** for scheme-langserver runtime parameters.
+Magic Scheme uses `.vscode/magic-scheme.json` as the **sole configuration source** for scheme-langserver runtime parameters. Keys are the **scheme-langserver long option names** (kebab-case, without `--`) — Magic Scheme converts each entry to `--<key> <value>` mechanically, so new scheme-langserver options work without a Magic Scheme update.
 
 #### Quick Setup: Configure Magic Scheme Project
 
@@ -174,53 +174,59 @@ The easiest way to configure your project is through the built-in wizard:
 
 1. Open your Scheme project in VS Code.
 2. Press <kbd>Ctrl+Shift+P</kbd> (or <kbd>Cmd+Shift+P</kbd>) and run **`Configure Magic Scheme Project`**.
-3. A QuickPick panel shows the current settings:
+3. A QuickPick panel shows the scheme-langserver options:
    ```
-   topEnvironment: R6RS        (default)
-   multiThread: enable         (default)
-   typeInference: enable       (default)
-   logPath: .vscode/scheme-langserver.log  (default)
-   cachePath: .vscode/scheme-langserver-cache  (default, only used with scheme-langserver >= 2.1.3)
+   log-path: ./.scheme-langserver.log   (default)
+   multi-thread: enable                 (default)
+   type-inference: enable               (default)
+   auto-expand: disable                 (default)
+   top-environment: r6rs                (default)
+   package-manager: akku                (default)
+   file-filter                          (optional, no default)
+   cache-path                           (optional, no default, requires scheme-langserver >= 2.1.3)
    + Add new property...
    ✓ Done
    ```
 4. Click any field to change it:
-   - `topEnvironment` — choose from `R6RS`, `R7RS`, or select **Custom value...** to enter any other environment (e.g. `S7`, `goldfish`).
-   - `multiThread` / `typeInference` — choose `enable` or `disable`.
-   - `logPath` — type any path (supports `~` for home directory).
-   - `cachePath` — directory for the workspace FASL cache introduced in scheme-langserver 2.1.3. Leave empty to disable. Only passed to the server when the detected version is >= 2.1.3.
-5. Click **+ Add new property...** to add arbitrary scheme-langserver parameters not listed above.
+   - `top-environment` — choose from `R6RS`, `R7RS`, or select **Custom value...** to enter any other environment (e.g. `S7`, `goldfish`).
+   - `multi-thread` / `type-inference` / `auto-expand` — choose `enable` or `disable`.
+   - `log-path` / `cache-path` — type any path (supports `~` for home directory).
+5. Click **+ Add new property...** to add any other scheme-langserver option.
 6. Click **✓ Done** to save.
 
 The wizard automatically creates `.vscode/magic-scheme.json` (and `.vscode/` if needed) and restarts the language server.
 
 #### Manual Setup: Edit JSON Directly
 
-You can also edit `.vscode/magic-scheme.json` by hand. **On first activation**, Magic Scheme automatically creates this file with default values:
+You can also edit `.vscode/magic-scheme.json` by hand. **On first activation**, Magic Scheme automatically creates this file with a project-local log path:
 
 ```json
 {
-  "topEnvironment": "R6RS",
-  "multiThread": "enable",
-  "typeInference": "enable",
-  "logPath": ".vscode/scheme-langserver.log",
-  "cachePath": ".vscode/scheme-langserver-cache"
+  "log-path": ".vscode/scheme-langserver.log"
 }
 ```
 
-All fields are optional — omitted fields fall back to the defaults above.
+All fields are optional — omitted options use scheme-langserver's own defaults.
 
-| Field | Description | Default |
-|-------|-------------|---------|
-| `topEnvironment` | Scheme top environment: `R6RS`, `R7RS`, or any value your scheme-langserver supports (e.g. `S7`, `goldfish`) | `R6RS` |
-| `multiThread` | Enable/disable multi-threading: `enable` or `disable` | `enable` |
-| `typeInference` | Enable/disable type inference: `enable` or `disable` | `enable` |
-| `logPath` | Path to scheme-langserver log file (supports `~` expansion) | `.vscode/scheme-langserver.log` |
-| `cachePath` | Directory for the workspace FASL cache (scheme-langserver >= 2.1.3). Only passed to the server when the detected version supports it. | `.vscode/scheme-langserver-cache` |
+| Option | Description | scheme-langserver default |
+|--------|-------------|---------------------------|
+| `log-path` | Path to the scheme-langserver log file (supports `~` expansion) | `./.scheme-langserver.log` |
+| `multi-thread` | `enable` or `disable` multi-threading | `enable` |
+| `type-inference` | `enable` or `disable` type inference | `enable` |
+| `auto-expand` | `enable` or `disable` automatic macro resolution (IR auto-route + macro type inference) | `disable` |
+| `top-environment` | `r6rs`, `r7rs`, `s7`, `goldfish`, `fluent`, ... | `r6rs` |
+| `cache-path` | Directory for the workspace FASL cache (scheme-langserver >= 2.1.3). Only passed to the server when the detected version supports it. | disabled |
+| `file-filter` | Extension string or list; can be repeated, e.g. `[".ss", ".scm"]`. Mutually exclusive with `package-manager`. | akku file list |
+| `package-manager` | Preset: `akku` or `txt` | `akku` |
+| `args` | Extra command-line arguments appended verbatim, e.g. `["-a", "enable"]`. Appended after all other options, so they win if duplicated. | `[]` |
+
+Values may be strings, booleans (`true`/`false` become `enable`/`disable`), or arrays (repeat the flag). Legacy camelCase keys from older Magic Scheme versions (`topEnvironment`, `multiThread`, `logPath`, `cachePath`, ...) are still accepted and converted automatically.
 
 When you save changes to this file, Magic Scheme automatically restarts the language server to apply them.
 
-> **Version-aware feature gating**: Magic Scheme detects the installed `scheme-langserver` version by running `--version`, falling back to `-v` and then `--help` for older binaries. The `cachePath` option is only enabled when the detected version is `>= 2.1.3`, so older server versions continue to work without crashing on the unknown `-c` flag.
+> **Unknown-option warnings**: when the language server starts, Magic Scheme asks the installed `scheme-langserver` for its own `--help` output and checks every key in `.vscode/magic-scheme.json` against it. Unrecognized keys (usually a typo, or an option newer than your server) trigger a warning with an **Open Config** button — the check is fully derived from the server, so it stays correct across server versions.
+
+> **Version-aware feature gating**: Magic Scheme detects the installed `scheme-langserver` version by running `--version`, falling back to `-v` and then `--help` for older binaries. The `cache-path` option is only passed when the detected version is `>= 2.1.3`, so older server versions continue to work without crashing on the unknown `--cache-path` flag.
 
 ## For Developer
 

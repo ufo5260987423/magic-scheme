@@ -20,6 +20,8 @@ import {
   getLatestRemoteVersion,
   getLangserverVersion,
   isVersionAtLeast,
+  parseLongOptions,
+  getLangserverLongOptions,
 } from '../version';
 
 suite('Download Unit Tests', () => {
@@ -525,6 +527,67 @@ suite('Download Unit Tests', () => {
     test('returns undefined for non-existent file', async () => {
       const result = await getLangserverVersion('/nonexistent/path/to/scheme-langserver');
       assert.strictEqual(result, undefined);
+    });
+  });
+
+  suite('getLangserverLongOptions', () => {
+    const RUN_SS_HELP = `Usage:
+
+  run [option] ...
+
+Options:
+  -l, --log-path                Path to write log output.
+  -m, --multi-thread            Enable multi thread.
+  -t, --type-inference          Enable type inference.
+  -a, --auto-expand             Enable automatic macro resolution.
+  -c, --cache-path              Directory to read/write workspace FASL cache.
+  -p, --package-manager         Package manager preset: akku or txt.
+  -f, --file-filter             File extension filter.
+  -h, --help                    Print help information.
+  -v, --version                 Print version information.
+  -e, --top-environment         Switch between different top environments.
+`;
+
+    function makeHelpScript(output: string): string {
+      const tmpScript = path.join(os.tmpdir(), `magic-scheme-help-test-${Date.now()}-${Math.random().toString(36).slice(2)}.sh`);
+      fs.writeFileSync(tmpScript, `#!/bin/sh\ncat <<'EOF'\n${output}\nEOF\n`);
+      fs.chmodSync(tmpScript, 0o755);
+      return tmpScript;
+    }
+
+    test('parseLongOptions extracts long option names from help text', () => {
+      const options = parseLongOptions(RUN_SS_HELP);
+      for (const expected of ['log-path', 'multi-thread', 'type-inference', 'auto-expand',
+        'cache-path', 'package-manager', 'file-filter', 'help', 'version', 'top-environment']) {
+        assert.ok(options.includes(expected), `expected --${expected} to be parsed`);
+      }
+    });
+
+    test('returns options declared by the server --help output', async () => {
+      const tmpScript = makeHelpScript(RUN_SS_HELP);
+      try {
+        const options = await getLangserverLongOptions(tmpScript);
+        assert.ok(options);
+        assert.ok(options.includes('auto-expand'));
+        assert.ok(options.includes('cache-path'));
+      } finally {
+        fs.unlinkSync(tmpScript);
+      }
+    });
+
+    test('returns undefined when help output declares no options', async () => {
+      const tmpScript = makeHelpScript('hello, no options here');
+      try {
+        const options = await getLangserverLongOptions(tmpScript);
+        assert.strictEqual(options, undefined);
+      } finally {
+        fs.unlinkSync(tmpScript);
+      }
+    });
+
+    test('returns undefined for non-existent file', async () => {
+      const options = await getLangserverLongOptions('/nonexistent/path/to/scheme-langserver');
+      assert.strictEqual(options, undefined);
     });
   });
 });

@@ -10,7 +10,7 @@ Key responsibilities:
 - Spawn and manage the `scheme-langserver` process
 - Provide syntax highlighting, REPL integration, and script execution
 - Auto-detect/download/update `scheme-langserver` on Linux x64
-- Project-level configuration via `.vscode/magic-scheme.json` (supports `fileFilter` / `packageManager` for scheme-langserver file discovery)
+- Project-level configuration via `.vscode/magic-scheme.json` — keys are scheme-langserver's own long option names and are converted generically to `--key value` (legacy camelCase keys auto-convert), so new scheme-langserver options need no Magic Scheme changes
 
 ## Tech Stack
 
@@ -63,10 +63,10 @@ Note: `.vscode/settings.json` may contain `magicScheme.*` test settings. `npm te
 | File | Responsibility |
 |---|---|
 | `src/extension.ts` | Extension activation, lazy LSP client lifecycle (heavy init deferred until first Scheme document), status bar, config watchers |
-| `src/utils.ts` | Path resolution, project config reading, `withLanguageServer` helper, file-extension association syncing |
+| `src/utils.ts` | Path resolution, project config reading, generic langserver argv construction (`buildLangserverArgs`: kebab-case keys → `--key value`, camelCase legacy keys auto-convert), `withLanguageServer` helper, file-extension association syncing |
 | `src/download.ts` | Auto-download, update, and `ensureLangserver` orchestration |
 | `src/discovery.ts` | Server discovery: PATH lookup, `./run`, executability checks |
-| `src/version.ts` | Version detection, comparison, and update-check bookkeeping |
+| `src/version.ts` | Version detection, comparison, update-check bookkeeping, and `--help`-based long-option discovery (used to validate project config keys) |
 | `src/commands.ts` | Command registration glue |
 | `src/repl.ts` | REPL and output terminal creation |
 | `src/tasks.ts` | VS Code TaskProvider |

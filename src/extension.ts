@@ -5,7 +5,7 @@ import * as fs from "fs";
 import * as path from "path";
 import * as com from "./commands";
 import { TaskProvider } from "./tasks";
-import { withLanguageServer, getEffectiveServerConfig, DEFAULT_SERVER_CONFIG, getCurrentWorkspacePath, resolveServerPath, resolveTilde, syncSchemeFileAssociations, workspaceHasSchemeFiles } from "./utils";
+import { withLanguageServer, getEffectiveServerConfig, SERVER_OPTION_DEFAULTS, toLangserverOptionName, getCurrentWorkspacePath, resolveServerPath, syncSchemeFileAssociations, workspaceHasSchemeFiles } from "./utils";
 import { ensureLangserver, checkForUpdate, updateLangserver } from "./download";
 import { isExecutableAsync, isCommandInPath } from "./discovery";
 import { getLatestRemoteVersion, readLocalVersion, getLangserverVersion, isVersionAtLeast } from "./version";
@@ -87,25 +87,17 @@ function appendEffectiveConfig(
 
   channel.appendLine("");
   channel.appendLine(title);
-  channel.appendLine(`  topEnvironment:  ${effective.topEnvironment}`);
-  channel.appendLine(`  multiThread:     ${effective.multiThread}`);
-  channel.appendLine(`  typeInference:   ${effective.typeInference}`);
-  channel.appendLine(`  logPath:         ${effective.log}`);
-
-  if (effective.cachePath) {
-    const resolvedCachePath = resolveTilde(effective.cachePath);
-    const absoluteCachePath = path.isAbsolute(resolvedCachePath)
-      ? resolvedCachePath
-      : path.join(effective.workspacePath || '', resolvedCachePath);
-    channel.appendLine(`  cachePath:       ${effective.cachePath} (resolved: ${absoluteCachePath})`);
-  } else {
-    channel.appendLine(`  cachePath:       (not set)`);
+  const optionKeys = Object.keys(effective.options).filter((k) => k !== 'args');
+  if (optionKeys.length === 0) {
+    channel.appendLine("  (no project options — using scheme-langserver defaults)");
   }
-
-  if (effective.fileFilter) {
-    channel.appendLine(`  fileFilter:      ${effective.fileFilter}`);
-  } else if (effective.packageManager) {
-    channel.appendLine(`  packageManager:  ${effective.packageManager}`);
+  for (const key of optionKeys) {
+    const value = effective.options[key];
+    const display = Array.isArray(value) ? value.join(', ') : String(value);
+    channel.appendLine(`  --${toLangserverOptionName(key)}:  ${display}`);
+  }
+  if (effective.args.length > 0) {
+    channel.appendLine(`  extra args:      ${effective.args.join(' ')}`);
   }
 
   if (version) {
@@ -113,7 +105,7 @@ function appendEffectiveConfig(
       ? enableCachePath
       : isVersionAtLeast(version, MIN_VERSION_FOR_CACHE_PATH);
     channel.appendLine(`  version:         ${version}`);
-    channel.appendLine(`  cache enabled:   ${cacheEnabled}`);
+    channel.appendLine(`  cache enabled:   ${cacheEnabled} (for --cache-path)`);
   } else {
     channel.appendLine(`  version:         unknown (detecting...)`);
     channel.appendLine(`  cache enabled:   to be determined after version detection`);
@@ -441,12 +433,10 @@ async function initSchemeFeatures(context: vscode.ExtensionContext): Promise<voi
     const vscodeDir = path.join(workspaceRoot, '.vscode');
     const projectConfigPath = path.join(vscodeDir, 'magic-scheme.json');
     if (!fs.existsSync(projectConfigPath) && await workspaceHasSchemeFiles()) {
+      // Keep only a project-local log path — every other option falls back to
+      // scheme-langserver's own defaults (see SERVER_OPTION_DEFAULTS).
       const defaultConfig = {
-        topEnvironment: 'R6RS',
-        multiThread: 'enable',
-        typeInference: 'enable',
-        logPath: '.vscode/scheme-langserver.log',
-        cachePath: '.vscode/scheme-langserver-cache',
+        'log-path': '.vscode/scheme-langserver.log',
       };
       if (!fs.existsSync(vscodeDir)) {
         fs.mkdirSync(vscodeDir, { recursive: true });
@@ -565,19 +555,19 @@ export async function activate(context: vscode.ExtensionContext) {
       );
     }
 
-    const defaults = DEFAULT_SERVER_CONFIG;
+    const defaults = SERVER_OPTION_DEFAULTS;
 
-    // Known enums for friendlier UI
+    // Known enums for friendlier UI (keys are scheme-langserver option names)
     const enumOptions: Record<string, string[]> = {
-      topEnvironment: ['R6RS', 'R7RS'],
-      multiThread: ['enable', 'disable'],
-      typeInference: ['enable', 'disable'],
-      packageManager: ['akku', 'txt'],
+      'top-environment': ['R6RS', 'R7RS'],
+      'multi-thread': ['enable', 'disable'],
+      'type-inference': ['enable', 'disable'],
+      'auto-expand': ['enable', 'disable'],
+      'package-manager': ['akku', 'txt'],
     };
 
-    // Optional project-level keys that are not in the hard-coded defaults but
-    // are still recognized by scheme-langserver.
-    const optionalKeys = ['fileFilter', 'packageManager'];
+    // Optional options with no default value; still recognized by scheme-langserver.
+    const optionalKeys = ['file-filter', 'package-manager', 'cache-path'];
 
     // eslint-disable-next-line no-constant-condition
     while (true) {

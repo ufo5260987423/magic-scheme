@@ -11,7 +11,7 @@ const CHECK_TIMEOUT_MS = 5000;
 const LATEST_RELEASE_URL =
   'https://github.com/ufo5260987423/scheme-langserver/releases/latest';
 
-async function runForVersion(filePath: string, args: string[]): Promise<string | undefined> {
+async function runForOutput(filePath: string, args: string[]): Promise<string | undefined> {
   return new Promise((resolve) => {
     let killed = false;
     // Run the server from a neutral directory. scheme-langserver <= 2.1.5 derives
@@ -40,13 +40,50 @@ async function runForVersion(filePath: string, args: string[]): Promise<string |
         resolve(undefined);
         return;
       }
-      const match = output.match(/scheme-langserver\s+v?(\d+\.\d+\.\d+)/i);
-      resolve(match ? match[1] : undefined);
+      resolve(output);
     };
 
     child.on('exit', finish);
     child.on('close', finish);
   });
+}
+
+async function runForVersion(filePath: string, args: string[]): Promise<string | undefined> {
+  const output = await runForOutput(filePath, args);
+  if (!output) {
+    return undefined;
+  }
+  const match = output.match(/scheme-langserver\s+v?(\d+\.\d+\.\d+)/i);
+  return match ? match[1] : undefined;
+}
+
+/** Extract `--name` long option declarations from a --help text. Exported for tests. */
+export function parseLongOptions(helpText: string): string[] {
+  const names = new Set<string>();
+  for (const m of helpText.matchAll(/--([a-z0-9][a-z0-9-]*)/gi)) {
+    names.add(m[1].toLowerCase());
+  }
+  return [...names];
+}
+
+const longOptionsCache = new Map<string, Promise<string[] | undefined>>();
+
+/** Long options declared by the server's own --help output, or undefined when
+ *  the binary cannot be probed or declares no options. Cached per binary. */
+export function getLangserverLongOptions(filePath: string): Promise<string[] | undefined> {
+  let cached = longOptionsCache.get(filePath);
+  if (!cached) {
+    cached = (async () => {
+      const output = await runForOutput(filePath, ['--help']);
+      if (!output) {
+        return undefined;
+      }
+      const options = parseLongOptions(output);
+      return options.length > 0 ? options : undefined;
+    })();
+    longOptionsCache.set(filePath, cached);
+  }
+  return cached;
 }
 
 export async function getLangserverVersion(filePath: string): Promise<string | undefined> {

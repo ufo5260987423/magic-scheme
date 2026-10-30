@@ -30,10 +30,10 @@ suite('LSP Lifecycle Tests (Mock Server)', () => {
             fs.mkdirSync(vscodeDir, { recursive: true });
         }
         fs.writeFileSync(projectConfigPath, JSON.stringify({
-            topEnvironment: 'R6RS',
-            multiThread: 'enable',
-            typeInference: 'enable',
-            logPath: '/tmp/mock-lsp.log',
+            'top-environment': 'r6rs',
+            'multi-thread': 'enable',
+            'type-inference': 'enable',
+            'log-path': '/tmp/mock-lsp.log',
         }, null, 2) + '\n', 'utf8');
     });
 

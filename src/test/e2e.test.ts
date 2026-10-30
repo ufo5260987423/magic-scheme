@@ -39,10 +39,10 @@ suite('E2E Tests (Real scheme-langserver)', () => {
             fs.mkdirSync(vscodeDir, { recursive: true });
         }
         fs.writeFileSync(projectConfigPath, JSON.stringify({
-            topEnvironment: 'R6RS',
-            multiThread: 'enable',
-            typeInference: 'enable',
-            logPath: '/tmp/scheme-langserver-e2e.log',
+            'top-environment': 'r6rs',
+            'multi-thread': 'enable',
+            'type-inference': 'enable',
+            'log-path': '/tmp/scheme-langserver-e2e.log',
         }, null, 2) + '\n', 'utf8');
     });
 

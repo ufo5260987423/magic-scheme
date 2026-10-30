@@ -3,6 +3,7 @@ import { quote } from "shell-quote";
 import * as path from "path";
 import * as os from "os";
 import * as fs from "fs";
+import { getLangserverLongOptions } from "./version";
 
 export const isWindowsOS: () => boolean = () => process.platform === "win32";
 export const isCmdExeShell: () => boolean = () => vscode.env.shell?.endsWith("cmd.exe") ?? false;
@@ -52,15 +53,11 @@ function normalizeFilePath(filePath: string): string {
   return filePath;
 }
 
-export interface ProjectConfig {
-  topEnvironment?: string;
-  multiThread?: string;
-  typeInference?: string;
-  logPath?: string;
-  cachePath?: string;
-  fileFilter?: string | string[];
-  packageManager?: string;
-}
+/** Project-level config: keys are scheme-langserver long option names
+ *  (kebab-case, without `--`), values are passed through generically — no
+ *  per-flag code in Magic Scheme. Legacy camelCase keys (topEnvironment,
+ *  logPath, ...) are converted automatically. */
+export type ProjectConfig = Record<string, unknown>;
 
 export function readProjectConfig(workspacePath: string): ProjectConfig | undefined {
   const configPath = path.join(workspacePath, '.vscode', 'magic-scheme.json');
@@ -102,29 +99,99 @@ export function getCurrentWorkspacePath(): string | undefined {
   return undefined;
 }
 
-export const DEFAULT_SERVER_CONFIG: {
-  topEnvironment: string;
-  multiThread: string;
-  typeInference: string;
-  logPath: string;
-  cachePath: string;
-} = {
-  topEnvironment: 'R6RS',
-  multiThread: 'enable',
-  typeInference: 'enable',
-  logPath: '.vscode/scheme-langserver.log',
-  cachePath: '.vscode/scheme-langserver-cache',
+/** scheme-langserver's own defaults, shown in the config wizard for display
+ *  only — they are NOT written to .vscode/magic-scheme.json unless the user
+ *  changes them. Keys are the server's long option names. */
+export const SERVER_OPTION_DEFAULTS: Record<string, string> = {
+  'log-path': './.scheme-langserver.log',
+  'multi-thread': 'enable',
+  'type-inference': 'enable',
+  'auto-expand': 'disable',
+  'top-environment': 'r6rs',
+  'package-manager': 'akku',
 };
+
+// Legacy Magic Scheme configs used camelCase keys (topEnvironment, logPath,
+// cachePath, ...). They line up 1:1 with scheme-langserver's kebab-case long
+// options, so a mechanical conversion keeps old config files working.
+export function toLangserverOptionName(key: string): string {
+  return key.replace(/[A-Z]/g, (c) => '-' + c.toLowerCase());
+}
+
+function normalizeOptionValues(value: unknown): string[] {
+  if (Array.isArray(value)) {
+    return value.flatMap(normalizeOptionValues);
+  }
+  if (typeof value === 'boolean') {
+    // scheme-langserver boolean options take enable/disable.
+    return [value ? 'enable' : 'disable'];
+  }
+  if (value === undefined || value === null || value === '') {
+    return [];
+  }
+  return [resolveTilde(String(value))];
+}
+
+/** Convert a project config into scheme-langserver command-line arguments.
+ *  Purely mechanical: every key becomes `--<key> <value>` (arrays repeat the
+ *  flag). Special cases: `args` is verbatim passthrough appended last;
+ *  cache-path is dropped unless the running server supports it; package-manager
+ *  is dropped when file-filter is set (the server rejects that combination). */
+export async function buildLangserverArgs(
+  options: ProjectConfig,
+  extraArgs: string[],
+  opts: { enableCachePath: boolean; workspacePath?: string },
+): Promise<string[]> {
+  const normalized = new Map<string, string[]>();
+  for (const [rawKey, value] of Object.entries(options)) {
+    if (rawKey === 'args') {
+      continue;
+    }
+    const values = normalizeOptionValues(value);
+    if (values.length === 0) {
+      continue;
+    }
+    const key = toLangserverOptionName(rawKey);
+    normalized.set(key, [...(normalized.get(key) ?? []), ...values]);
+  }
+
+  if (normalized.has('file-filter')) {
+    normalized.delete('package-manager');
+  }
+
+  const args: string[] = [];
+  for (const [key, values] of normalized) {
+    if (key === 'cache-path') {
+      if (!opts.enableCachePath) {
+        continue;
+      }
+      const resolved = values[0];
+      const absolute = path.isAbsolute(resolved)
+        ? resolved
+        : path.join(opts.workspacePath || '', resolved);
+      try {
+        await fs.promises.mkdir(absolute, { recursive: true });
+      } catch {
+        // ignore: scheme-langserver will report if it cannot use the path
+      }
+      args.push('--cache-path', absolute);
+      continue;
+    }
+    for (const value of values) {
+      args.push(`--${key}`, value);
+    }
+  }
+
+  args.push(...extraArgs);
+  return args;
+}
 
 export interface EffectiveServerConfig {
   command: string | undefined;
-  log: string;
-  multiThread: string;
-  typeInference: string;
-  topEnvironment: string;
-  cachePath: string;
-  fileFilter?: string;
-  packageManager?: string;
+  /** Raw project config (keys as written in the JSON file). */
+  options: ProjectConfig;
+  /** Verbatim passthrough from the `args` key. */
+  args: string[];
   workspacePath: string | undefined;
   projectConfigFound: boolean;
 }
@@ -139,25 +206,59 @@ export function getEffectiveServerConfig(): EffectiveServerConfig | undefined {
 
   const workspacePath = getCurrentWorkspacePath();
   const projectConfig = workspacePath ? readProjectConfig(workspacePath) : undefined;
-  const defaults = DEFAULT_SERVER_CONFIG;
-
-  const fileFilterRaw = projectConfig?.fileFilter;
-  const fileFilter = Array.isArray(fileFilterRaw)
-    ? fileFilterRaw.join(',')
-    : fileFilterRaw;
+  // Guard against malformed JSON (non-string entries would corrupt the spawn argv).
+  const rawArgs = projectConfig?.['args'];
 
   return {
     command,
-    log: projectConfig?.logPath ?? defaults.logPath,
-    multiThread: projectConfig?.multiThread ?? defaults.multiThread,
-    typeInference: projectConfig?.typeInference ?? defaults.typeInference,
-    topEnvironment: projectConfig?.topEnvironment ?? defaults.topEnvironment,
-    cachePath: projectConfig?.cachePath ?? defaults.cachePath,
-    fileFilter,
-    packageManager: projectConfig?.packageManager,
+    options: projectConfig ?? {},
+    args: Array.isArray(rawArgs) ? rawArgs.filter((a) => typeof a === 'string') : [],
     workspacePath,
     projectConfigFound: !!projectConfig,
   };
+}
+
+// Warn once per session+offense when .vscode/magic-scheme.json contains keys
+// that the installed scheme-langserver does not recognize (usually a typo, or
+// an option newer than the installed server). Legitimacy is judged by the
+// server's own --help output, so no option list is maintained here.
+let warnedUnknownSignature: string | undefined;
+
+async function warnOnUnknownOptions(
+  serverPath: string,
+  options: ProjectConfig,
+  workspacePath: string | undefined,
+): Promise<void> {
+  const keys = Object.keys(options).filter((k) => k !== 'args');
+  if (keys.length === 0) {
+    return;
+  }
+  const known = await getLangserverLongOptions(serverPath);
+  if (!known) {
+    return;
+  }
+  const knownSet = new Set(known);
+  const unknown = keys.filter((k) => !knownSet.has(toLangserverOptionName(k)));
+  if (unknown.length === 0) {
+    return;
+  }
+  const signature = `${serverPath}|${unknown.join(',')}`;
+  if (signature === warnedUnknownSignature) {
+    return;
+  }
+  warnedUnknownSignature = signature;
+  const configPath = path.join(workspacePath || '', '.vscode', 'magic-scheme.json');
+  const picked = await vscode.window.showWarningMessage(
+    `Magic Scheme: option(s) not recognized by scheme-langserver: ${unknown.map((k) => `"${k}"`).join(', ')}. ` +
+    'The server will reject them — check for typos in .vscode/magic-scheme.json, or upgrade scheme-langserver.',
+    'Open Config',
+  );
+  if (picked === 'Open Config') {
+    void vscode.workspace.openTextDocument(configPath).then(
+      (doc) => { void vscode.window.showTextDocument(doc); },
+      () => { /* ignore */ },
+    );
+  }
 }
 
 export async function withLanguageServer(
@@ -176,11 +277,6 @@ export async function withLanguageServer(
   if (!command) {
     return;
   }
-  const log = effective.log;
-  const multiThread = effective.multiThread;
-  const typeInference = effective.typeInference;
-  const topEnvironment = effective.topEnvironment;
-  const cachePath = effective.cachePath;
 
   // Resolve relative paths against the workspace root so that LanguageClient
   // spawns the binary from the correct CWD.
@@ -189,35 +285,13 @@ export async function withLanguageServer(
     resolvedCommand = path.join(vscode.workspace.workspaceFolders[0].uri.fsPath, command);
   }
 
-  const resolvedLog = resolveTilde(log || "~/scheme-langserver.log");
-  const resolvedMultiThread = multiThread || "enable";
-  const resolvedTypeInference = typeInference || "disable";
-  const resolvedTopEnvironment = topEnvironment || "R6RS";
+  const args = await buildLangserverArgs(effective.options, effective.args, {
+    enableCachePath,
+    workspacePath: effective.workspacePath,
+  });
 
-  const args: string[] = [
-    "-l", resolvedLog,
-    "-m", resolvedMultiThread,
-    "-t", resolvedTypeInference,
-    "-e", resolvedTopEnvironment,
-  ];
-
-  if (enableCachePath && cachePath) {
-    const resolvedCachePath = resolveTilde(cachePath);
-    const absoluteCachePath = path.isAbsolute(resolvedCachePath)
-      ? resolvedCachePath
-      : path.join(effective.workspacePath || '', resolvedCachePath);
-    try {
-      await fs.promises.mkdir(absoluteCachePath, { recursive: true });
-    } catch {
-      // ignore: scheme-langserver will report if it cannot use the path
-    }
-    args.push("-c", absoluteCachePath);
-  }
-
-  if (effective.fileFilter) {
-    args.push("-f", effective.fileFilter);
-  } else if (effective.packageManager) {
-    args.push("-p", effective.packageManager);
+  if (effective.projectConfigFound) {
+    void warnOnUnknownOptions(resolvedCommand, effective.options, effective.workspacePath).catch(() => {});
   }
 
   func(resolvedCommand, args);

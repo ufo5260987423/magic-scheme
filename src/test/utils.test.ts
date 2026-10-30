@@ -5,7 +5,7 @@ import * as fs from 'fs';
 import * as path from 'path';
 import * as os from 'os';
 import { getOrDefault } from '../commands';
-import { isWindowsOS, quoteWindowsPath, readProjectConfig, DEFAULT_SERVER_CONFIG, normalizeExtensionPattern, computeUpdatedAssociations, buildSchemeFileGlob } from '../utils';
+import { isWindowsOS, quoteWindowsPath, readProjectConfig, SERVER_OPTION_DEFAULTS, toLangserverOptionName, buildLangserverArgs, normalizeExtensionPattern, computeUpdatedAssociations, buildSchemeFileGlob } from '../utils';
 
 suite('Unit Tests: Pure Logic', () => {
     suite('getOrDefault', () => {
@@ -89,13 +89,14 @@ suite('Unit Tests: Pure Logic', () => {
             assert.strictEqual(value, 'scheme');
         });
 
-        test('DEFAULT_SERVER_CONFIG has expected defaults', () => {
-            const defaults = DEFAULT_SERVER_CONFIG;
-            assert.strictEqual(defaults.topEnvironment, 'R6RS');
-            assert.strictEqual(defaults.multiThread, 'enable');
-            assert.strictEqual(defaults.typeInference, 'enable');
-            assert.strictEqual(defaults.logPath, '.vscode/scheme-langserver.log');
-            assert.strictEqual(defaults.cachePath, '.vscode/scheme-langserver-cache');
+        test('SERVER_OPTION_DEFAULTS matches scheme-langserver defaults', () => {
+            const defaults = SERVER_OPTION_DEFAULTS;
+            assert.strictEqual(defaults['top-environment'], 'r6rs');
+            assert.strictEqual(defaults['multi-thread'], 'enable');
+            assert.strictEqual(defaults['type-inference'], 'enable');
+            assert.strictEqual(defaults['auto-expand'], 'disable');
+            assert.strictEqual(defaults['log-path'], './.scheme-langserver.log');
+            assert.strictEqual(defaults['package-manager'], 'akku');
         });
 
         test('scheme.fileExtensions defaults to standard Scheme suffixes', () => {
@@ -126,9 +127,9 @@ suite('Unit Tests: Pure Logic', () => {
             if (!fs.existsSync(vscodeDir)) {
                 fs.mkdirSync(vscodeDir, { recursive: true });
             }
-            fs.writeFileSync(configPath, JSON.stringify({ topEnvironment: 'R7RS', multiThread: 'disable' }));
+            fs.writeFileSync(configPath, JSON.stringify({ 'top-environment': 'r7rs', 'multi-thread': 'disable' }));
             const result = readProjectConfig(tmpDir);
-            assert.deepStrictEqual(result, { topEnvironment: 'R7RS', multiThread: 'disable' });
+            assert.deepStrictEqual(result, { 'top-environment': 'r7rs', 'multi-thread': 'disable' });
             fs.unlinkSync(configPath);
         });
 
@@ -142,19 +143,115 @@ suite('Unit Tests: Pure Logic', () => {
             fs.unlinkSync(configPath);
         });
 
-        test('reads fileFilter and packageManager', () => {
+        test('reads file-filter and package-manager', () => {
             if (!fs.existsSync(vscodeDir)) {
                 fs.mkdirSync(vscodeDir, { recursive: true });
             }
             fs.writeFileSync(configPath, JSON.stringify({
-                topEnvironment: 'R6RS',
-                fileFilter: ['.sls', '.scm', '.ss'],
-                packageManager: 'txt',
+                'top-environment': 'r6rs',
+                'file-filter': ['.sls', '.scm', '.ss'],
+                'package-manager': 'txt',
             }));
             const result = readProjectConfig(tmpDir);
-            assert.deepStrictEqual(result?.fileFilter, ['.sls', '.scm', '.ss']);
-            assert.strictEqual(result?.packageManager, 'txt');
+            assert.deepStrictEqual(result?.['file-filter'], ['.sls', '.scm', '.ss']);
+            assert.strictEqual(result?.['package-manager'], 'txt');
             fs.unlinkSync(configPath);
+        });
+
+        test('reads args passthrough array', () => {
+            if (!fs.existsSync(vscodeDir)) {
+                fs.mkdirSync(vscodeDir, { recursive: true });
+            }
+            fs.writeFileSync(configPath, JSON.stringify({
+                args: ['-a', 'enable'],
+            }));
+            const result = readProjectConfig(tmpDir);
+            assert.deepStrictEqual(result?.args, ['-a', 'enable']);
+            fs.unlinkSync(configPath);
+        });
+
+        test('tolerates non-string entries in args', () => {
+            if (!fs.existsSync(vscodeDir)) {
+                fs.mkdirSync(vscodeDir, { recursive: true });
+            }
+            fs.writeFileSync(configPath, JSON.stringify({
+                args: ['-a', 'enable', 42, null],
+            }));
+            const result = readProjectConfig(tmpDir);
+            assert.ok(Array.isArray(result?.args));
+            assert.strictEqual(result?.args?.length, 4);
+            fs.unlinkSync(configPath);
+        });
+    });
+
+    suite('buildLangserverArgs', () => {
+        const noCache = { enableCachePath: false };
+
+        test('maps option keys to --flag value pairs', async () => {
+            const args = await buildLangserverArgs({
+                'log-path': '/tmp/x.log',
+                'multi-thread': 'enable',
+            }, [], noCache);
+            assert.deepStrictEqual(args, ['--log-path', '/tmp/x.log', '--multi-thread', 'enable']);
+        });
+
+        test('converts legacy camelCase keys', async () => {
+            const args = await buildLangserverArgs({
+                topEnvironment: 'R7RS',
+                logPath: '/tmp/x.log',
+                cachePath: '/tmp/cache',
+            }, [], noCache);
+            assert.deepStrictEqual(args, ['--top-environment', 'R7RS', '--log-path', '/tmp/x.log']);
+        });
+
+        test('toLangserverOptionName converts camelCase to kebab-case', () => {
+            assert.strictEqual(toLangserverOptionName('topEnvironment'), 'top-environment');
+            assert.strictEqual(toLangserverOptionName('log-path'), 'log-path');
+        });
+
+        test('coerces booleans to enable/disable', async () => {
+            const args = await buildLangserverArgs({ 'auto-expand': true, 'type-inference': false }, [], noCache);
+            assert.deepStrictEqual(args, ['--auto-expand', 'enable', '--type-inference', 'disable']);
+        });
+
+        test('repeats the flag for array values', async () => {
+            const args = await buildLangserverArgs({ 'file-filter': ['.scm', '.ss'] }, [], noCache);
+            assert.deepStrictEqual(args, ['--file-filter', '.scm', '--file-filter', '.ss']);
+        });
+
+        test('prefers file-filter over package-manager', async () => {
+            const args = await buildLangserverArgs({
+                'package-manager': 'akku',
+                'file-filter': '.scm',
+            }, [], noCache);
+            assert.deepStrictEqual(args, ['--file-filter', '.scm']);
+        });
+
+        test('skips cache-path when not enabled', async () => {
+            const args = await buildLangserverArgs({ 'cache-path': '/tmp/cache' }, [], noCache);
+            assert.deepStrictEqual(args, []);
+        });
+
+        test('absolutizes relative cache-path against workspace when enabled', async () => {
+            const args = await buildLangserverArgs({ 'cache-path': '.cache' }, [], {
+                enableCachePath: true,
+                workspacePath: '/ws',
+            });
+            assert.deepStrictEqual(args, ['--cache-path', path.join('/ws', '.cache')]);
+        });
+
+        test('skips empty and null values', async () => {
+            const args = await buildLangserverArgs({
+                'log-path': '',
+                'multi-thread': null,
+                'top-environment': undefined,
+            }, [], noCache);
+            assert.deepStrictEqual(args, []);
+        });
+
+        test('appends args verbatim last', async () => {
+            const args = await buildLangserverArgs({ 'multi-thread': 'disable' }, ['-a', 'enable'], noCache);
+            assert.deepStrictEqual(args, ['--multi-thread', 'disable', '-a', 'enable']);
         });
     });
 
