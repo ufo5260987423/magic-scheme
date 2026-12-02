@@ -22,12 +22,41 @@ const DOWNLOAD_URL =
 
 const DOWNLOAD_TIMEOUT_MS = 5 * 60 * 1000; // total download timeout
 const STALL_TIMEOUT_MS = 30000; // timeout if no data received for this long
+const MAX_ATTEMPTS = 3;
+
+interface DownloadOptions {
+  totalTimeoutMs?: number;
+  stallTimeoutMs?: number;
+  maxAttempts?: number;
+}
 
 export async function downloadLangserver(
   destPath: string,
   token?: vscode.CancellationToken,
   progress?: vscode.Progress<{ message?: string; increment?: number }>,
-  options?: { totalTimeoutMs?: number; stallTimeoutMs?: number }
+  options?: DownloadOptions
+): Promise<void> {
+  const maxAttempts = options?.maxAttempts ?? MAX_ATTEMPTS;
+  for (let attempt = 1; ; attempt++) {
+    try {
+      await downloadOnce(destPath, token, progress, options);
+      return;
+    } catch (err) {
+      const message = err instanceof Error ? err.message : String(err);
+      const cancelled = message === 'Download cancelled' || token?.isCancellationRequested === true;
+      if (cancelled || attempt >= maxAttempts) {
+        throw err;
+      }
+      progress?.report({ message: `retrying (${attempt + 1}/${maxAttempts})...` });
+    }
+  }
+}
+
+async function downloadOnce(
+  destPath: string,
+  token: vscode.CancellationToken | undefined,
+  progress: vscode.Progress<{ message?: string; increment?: number }> | undefined,
+  options: DownloadOptions | undefined
 ): Promise<void> {
   const controller = new AbortController();
   let abortedByUser = false;
@@ -89,7 +118,8 @@ export async function downloadLangserver(
       return;
     }
     if (totalSize > 0) {
-      const pct = Math.round((downloaded / totalSize) * 100);
+      // Math.floor: only report 100% when the download is actually complete.
+      const pct = Math.floor((downloaded / totalSize) * 100);
       progress.report({ message: `${pct}%`, increment: pct - lastPct });
       lastPct = pct;
     } else {
@@ -121,6 +151,12 @@ export async function downloadLangserver(
       }
 
       if (done) {
+        // reader.cancel() (triggered on abort) resolves a pending read() with
+        // done:true rather than rejecting, so a timed-out download would
+        // otherwise exit this loop looking like a successful completion.
+        if (controller.signal.aborted) {
+          throw new Error(abortedByUser ? 'Download cancelled' : 'Download timed out');
+        }
         break;
       }
       if (value) {
@@ -133,6 +169,11 @@ export async function downloadLangserver(
   } finally {
     clearTimeout(totalTimeoutId);
     clearInterval(stallCheckId);
+  }
+
+  if (totalSize > 0 && downloaded !== totalSize) {
+    fileStream.destroy();
+    throw new Error(`Download incomplete: received ${downloaded} of ${totalSize} bytes`);
   }
 
   fileStream.end();

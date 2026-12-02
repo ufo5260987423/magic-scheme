@@ -303,10 +303,295 @@ suite('Download Unit Tests', () => {
       try {
         const start = Date.now();
         await assert.rejects(
-          async () => downloadLangserver(tmpFile, undefined, undefined, { stallTimeoutMs: 1000 }),
+          async () =>
+            downloadLangserver(tmpFile, undefined, undefined, { stallTimeoutMs: 1000, maxAttempts: 1 }),
           /Download timed out/
         );
         assert.ok(Date.now() - start < 5000, 'should time out quickly, not hang forever');
+      } finally {
+        global.fetch = originalFetch;
+        if (fs.existsSync(tmpFile)) {
+          fs.unlinkSync(tmpFile);
+        }
+      }
+    });
+
+    test('treats abort-resolved read as timeout, not success (regression)', async function () {
+      this.timeout(10000);
+      const tmpFile = path.join(os.tmpdir(), 'magic-scheme-test-abort-done');
+      const originalFetch = global.fetch;
+      // Mimics undici: reader.cancel() makes a pending read() resolve with
+      // done:true instead of rejecting. The download must NOT treat this as
+      // a completed download.
+      global.fetch = async () =>
+        ({
+          ok: true,
+          status: 200,
+          statusText: 'OK',
+          headers: {
+            get: (name: string) => (name.toLowerCase() === 'content-length' ? '100' : null),
+          },
+          body: {
+            getReader: () => {
+              let cancelled = false;
+              let sent = false;
+              return {
+                read: async () => {
+                  if (!sent) {
+                    sent = true;
+                    return { done: false, value: new Uint8Array(50) };
+                  }
+                  await new Promise<void>((resolve) => {
+                    const check = setInterval(() => {
+                      if (cancelled) {
+                        clearInterval(check);
+                        resolve();
+                      }
+                    }, 50);
+                  });
+                  return { done: true, value: undefined };
+                },
+                cancel: () => {
+                  cancelled = true;
+                },
+              };
+            },
+          },
+          // eslint-disable-next-line @typescript-eslint/no-explicit-any
+        } as any);
+
+      try {
+        await assert.rejects(
+          async () =>
+            downloadLangserver(tmpFile, undefined, undefined, { stallTimeoutMs: 1000, maxAttempts: 1 }),
+          /Download timed out/
+        );
+      } finally {
+        global.fetch = originalFetch;
+        if (fs.existsSync(tmpFile)) {
+          fs.unlinkSync(tmpFile);
+        }
+      }
+    });
+
+    test('throws when stream ends before content-length bytes arrive', async () => {
+      const tmpFile = path.join(os.tmpdir(), 'magic-scheme-test-truncated');
+      const originalFetch = global.fetch;
+      global.fetch = async () =>
+        ({
+          ok: true,
+          status: 200,
+          statusText: 'OK',
+          headers: {
+            get: (name: string) => (name.toLowerCase() === 'content-length' ? '100' : null),
+          },
+          body: {
+            getReader: () => {
+              let sent = false;
+              return {
+                read: async () => {
+                  if (!sent) {
+                    sent = true;
+                    return { done: false, value: new Uint8Array(50) };
+                  }
+                  return { done: true, value: undefined };
+                },
+                cancel: () => {
+                  /* no-op */
+                },
+              };
+            },
+          },
+          // eslint-disable-next-line @typescript-eslint/no-explicit-any
+        } as any);
+
+      try {
+        await assert.rejects(
+          async () => downloadLangserver(tmpFile, undefined, undefined, { maxAttempts: 1 }),
+          /Download incomplete/
+        );
+      } finally {
+        global.fetch = originalFetch;
+        if (fs.existsSync(tmpFile)) {
+          fs.unlinkSync(tmpFile);
+        }
+      }
+    });
+
+    test('retries after a stalled attempt and succeeds', async function () {
+      this.timeout(10000);
+      const tmpFile = path.join(os.tmpdir(), 'magic-scheme-test-retry');
+      const originalFetch = global.fetch;
+      const mockBuffer = Buffer.from('fake-binary-content');
+      let fetchCalls = 0;
+      global.fetch = async () => {
+        fetchCalls++;
+        if (fetchCalls === 1) {
+          // First attempt: stall forever until cancelled, then resolve done:true.
+          return {
+            ok: true,
+            status: 200,
+            statusText: 'OK',
+            headers: {
+              get: (name: string) => (name.toLowerCase() === 'content-length' ? String(mockBuffer.length) : null),
+            },
+            body: {
+              getReader: () => {
+                let cancelled = false;
+                return {
+                  read: async () => {
+                    await new Promise<void>((resolve) => {
+                      const check = setInterval(() => {
+                        if (cancelled) {
+                          clearInterval(check);
+                          resolve();
+                        }
+                      }, 50);
+                    });
+                    return { done: true, value: undefined };
+                  },
+                  cancel: () => {
+                    cancelled = true;
+                  },
+                };
+              },
+            },
+            // eslint-disable-next-line @typescript-eslint/no-explicit-any
+          } as any;
+        }
+        // Second attempt: complete content in one chunk.
+        return {
+          ok: true,
+          status: 200,
+          statusText: 'OK',
+          headers: {
+            get: (name: string) => (name.toLowerCase() === 'content-length' ? String(mockBuffer.length) : null),
+          },
+          body: {
+            getReader: () => {
+              let sent = false;
+              return {
+                read: async () => {
+                  if (!sent) {
+                    sent = true;
+                    return { done: false, value: new Uint8Array(mockBuffer) };
+                  }
+                  return { done: true, value: undefined };
+                },
+                cancel: () => {
+                  /* no-op */
+                },
+              };
+            },
+          },
+          // eslint-disable-next-line @typescript-eslint/no-explicit-any
+        } as any;
+      };
+
+      try {
+        await downloadLangserver(tmpFile, undefined, undefined, { stallTimeoutMs: 1000, maxAttempts: 2 });
+        assert.strictEqual(fetchCalls, 2, 'should have retried once');
+        assert.deepStrictEqual(fs.readFileSync(tmpFile), mockBuffer);
+      } finally {
+        global.fetch = originalFetch;
+        if (fs.existsSync(tmpFile)) {
+          fs.unlinkSync(tmpFile);
+        }
+      }
+    });
+
+    test('only reports 100% when fully downloaded', async () => {
+      const tmpFile = path.join(os.tmpdir(), 'magic-scheme-test-pct');
+      const originalFetch = global.fetch;
+      global.fetch = async () =>
+        ({
+          ok: true,
+          status: 200,
+          statusText: 'OK',
+          headers: {
+            get: (name: string) => (name.toLowerCase() === 'content-length' ? '1000' : null),
+          },
+          body: {
+            getReader: () => {
+              const chunks = [new Uint8Array(999), new Uint8Array(1)];
+              let index = 0;
+              return {
+                read: async () => {
+                  if (index < chunks.length) {
+                    return { done: false, value: chunks[index++] };
+                  }
+                  return { done: true, value: undefined };
+                },
+                cancel: () => {
+                  /* no-op */
+                },
+              };
+            },
+          },
+          // eslint-disable-next-line @typescript-eslint/no-explicit-any
+        } as any);
+
+      const reportedMessages: string[] = [];
+      const mockProgress: vscode.Progress<{ message?: string; increment?: number }> = {
+        report: (value) => {
+          if (value.message) {
+            reportedMessages.push(value.message);
+          }
+        },
+      };
+
+      try {
+        await downloadLangserver(tmpFile, undefined, mockProgress);
+        assert.deepStrictEqual(reportedMessages, ['99%', '100%'], `got: ${reportedMessages.join(', ')}`);
+      } finally {
+        global.fetch = originalFetch;
+        if (fs.existsSync(tmpFile)) {
+          fs.unlinkSync(tmpFile);
+        }
+      }
+    });
+
+    test('does not retry after user cancellation', async function () {
+      this.timeout(10000);
+      const tmpFile = path.join(os.tmpdir(), 'magic-scheme-test-cancel-retry');
+      const originalFetch = global.fetch;
+      let fetchCalls = 0;
+      global.fetch = async () => {
+        fetchCalls++;
+        return {
+          ok: true,
+          status: 200,
+          statusText: 'OK',
+          headers: {
+            get: () => null,
+          },
+          body: {
+            getReader: () => ({
+              read: async () => {
+                await new Promise((r) => setTimeout(r, 5000));
+                return { done: false, value: new Uint8Array([0x01]) };
+              },
+              cancel: () => {
+                /* no-op */
+              },
+            }),
+          },
+          // eslint-disable-next-line @typescript-eslint/no-explicit-any
+        } as any;
+      };
+
+      const mockToken = {
+        isCancellationRequested: true,
+        onCancellationRequested: () => ({ dispose: () => {} }),
+      };
+
+      try {
+        await assert.rejects(
+          // eslint-disable-next-line @typescript-eslint/no-explicit-any
+          async () => downloadLangserver(tmpFile, mockToken as any),
+          /Download cancelled/
+        );
+        assert.strictEqual(fetchCalls, 1, 'should not retry after cancellation');
       } finally {
         global.fetch = originalFetch;
         if (fs.existsSync(tmpFile)) {
